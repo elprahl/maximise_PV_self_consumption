@@ -1,0 +1,11 @@
+fusionsolar:
+  subdomain: "uni001eu5"
+  plant_index: 0
+meross:
+  device_name: "Boiler"
+control:
+  turn_on_threshold_kw: 1.4
+  turn_off_threshold_kw: -0.1
+  hysteresis_count: 2
+  poll_interval_seconds: 300
+  stale_data_threshold_minutes: 10

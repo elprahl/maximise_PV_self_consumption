@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Solar control — secrets and runtime state
+solar_control/.env
+solar_control/config.yaml
+solar_control/session_cache.json
+solar_control/solar_control.log
+solar_control/solar_control.log.*

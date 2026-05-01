@@ -1,0 +1,4 @@
+fusion-solar-py
+meross_iot
+pyyaml
+python-dotenv
