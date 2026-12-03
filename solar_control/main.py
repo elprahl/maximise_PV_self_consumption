@@ -85,6 +85,7 @@ async def run() -> None:
         subdomain=cfg.fusionsolar.subdomain,
         plant_index=cfg.fusionsolar.plant_index,
         stale_minutes=cfg.control.stale_data_threshold_minutes,
+        timezone_name=cfg.fusionsolar.timezone,
     )
 
     meross = MerossClientWrapper(

@@ -12,6 +12,7 @@ class FusionSolarConfig:
     password: str
     subdomain: str
     plant_index: int = 0
+    timezone: str = "Europe/Madrid"
 
 
 @dataclass
@@ -59,6 +60,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             password=_require_env("FUSIONSOLAR_PASSWORD"),
             subdomain=raw["fusionsolar"]["subdomain"],
             plant_index=raw["fusionsolar"].get("plant_index", 0),
+            timezone=raw["fusionsolar"].get("timezone", "Europe/Madrid"),
         ),
         meross=MerossConfig(
             email=_require_env("MEROSS_EMAIL"),

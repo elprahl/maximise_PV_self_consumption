@@ -3,6 +3,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fusion_solar_py.client import FusionSolarClient
 
@@ -19,12 +20,22 @@ class GridReading:
 
 
 class FusionSolarClientWrapper:
-    def __init__(self, username: str, password: str, subdomain: str, plant_index: int, stale_minutes: int):
+    def __init__(
+        self,
+        username: str,
+        password: str,
+        subdomain: str,
+        plant_index: int,
+        stale_minutes: int,
+        timezone_name: str = "Europe/Madrid",
+    ):
         self._username = username
         self._password = password
         self._subdomain = subdomain
         self._plant_index = plant_index
         self._stale_minutes = stale_minutes
+        # FusionSolar reports timestamps in the plant's local time, without offset.
+        self._plant_tz = ZoneInfo(timezone_name)
         self._client: FusionSolarClient | None = None
 
     def _load_session_cache(self) -> dict | None:
@@ -100,7 +111,11 @@ class FusionSolarClientWrapper:
 
         if ts_str:
             try:
-                ts = datetime.strptime(ts_str, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+                ts = (
+                    datetime.strptime(ts_str, "%Y-%m-%d %H:%M")
+                    .replace(tzinfo=self._plant_tz)
+                    .astimezone(timezone.utc)
+                )
             except ValueError:
                 ts = datetime.now(tz=timezone.utc)
         else:

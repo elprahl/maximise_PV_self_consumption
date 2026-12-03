@@ -6,6 +6,7 @@ Usage: python tests/test_fusionsolar.py
 import logging
 import sys
 import traceback
+from datetime import datetime, timezone
 
 from shared import load_config, setup_logging
 from fusionsolar_client import FusionSolarClientWrapper, SESSION_CACHE_PATH
@@ -36,6 +37,7 @@ def main() -> int:
         subdomain=cfg.fusionsolar.subdomain,
         plant_index=cfg.fusionsolar.plant_index,
         stale_minutes=cfg.control.stale_data_threshold_minutes,
+        timezone_name=cfg.fusionsolar.timezone,
     )
 
     try:
@@ -66,6 +68,8 @@ def main() -> int:
     print(f"Session source: {'cached' if cache_used else 'fresh login'}")
     print(f"power_kw:   {reading.power_kw:+.3f} kW")
     print(f"timestamp:  {reading.timestamp.isoformat()}")
+    age_min = (datetime.now(tz=timezone.utc) - reading.timestamp).total_seconds() / 60
+    print(f"age:        {age_min:.1f} min")
     print(f"is_stale:   {reading.is_stale}")
     return 0
 

@@ -74,6 +74,7 @@ If FusionSolar presents a CAPTCHA (logged as `CAPTCHA required`):
 |-----|---------|-------------|
 | `fusionsolar.subdomain` | `uni001eu5` | Huawei subdomain for your region |
 | `fusionsolar.plant_index` | `0` | Index into your plant list |
+| `fusionsolar.timezone` | `Europe/Madrid` | IANA time zone of the plant; FusionSolar timestamps are in plant local time |
 | `control.turn_on_threshold_kw` | `0.5` | Min surplus (kW) to start the boiler |
 | `control.turn_off_threshold_kw` | `-0.1` | Grid import level (kW) that triggers off |
 | `control.hysteresis_count` | `2` | Consecutive readings above threshold before turning on |

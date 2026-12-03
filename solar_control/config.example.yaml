@@ -1,6 +1,7 @@
 fusionsolar:
   subdomain: "uni001eu5"
   plant_index: 0
+  timezone: "Europe/Madrid"
 meross:
   device_name: "Boiler"
 control:
