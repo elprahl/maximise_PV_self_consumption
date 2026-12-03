@@ -17,6 +17,11 @@ def setup_logging() -> None:
     datefmt = "%Y-%m-%d %H:%M:%S"
     root = logging.getLogger()
     root.setLevel(logging.INFO)
+    # meross_iot.manager calls logging.basicConfig() at import time, which adds
+    # its own stdout handler. Drop it so every message is logged only once.
+    for handler in root.handlers[:]:
+        root.removeHandler(handler)
+        handler.close()
 
     stream = logging.StreamHandler(sys.stdout)
     stream.setFormatter(logging.Formatter(fmt, datefmt))
