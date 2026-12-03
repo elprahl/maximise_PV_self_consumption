@@ -10,3 +10,5 @@ control:
   hysteresis_count: 2
   poll_interval_seconds: 300
   stale_data_threshold_minutes: 10
+  active_from: "06:00"
+  active_until: "23:00"

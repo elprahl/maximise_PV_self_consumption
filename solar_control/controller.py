@@ -20,6 +20,9 @@ class Controller:
         self._cfg = cfg
         self._above_count = 0
 
+    def reset_hysteresis(self) -> None:
+        self._above_count = 0
+
     async def process(self, reading: GridReading) -> None:
         if reading.is_stale:
             logger.warning("Stale data — skipping control decision")

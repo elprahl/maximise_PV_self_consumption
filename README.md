@@ -33,6 +33,12 @@ python solar_control/tests/test_fusionsolar.py
 Prints the current grid power reading, data timestamp, and whether the session was reused
 from cache or required a fresh login.
 
+**Unit test for the operating window** (no API calls):
+
+```bash
+python solar_control/tests/test_active_window.py
+```
+
 **Test Meross toggle:**
 
 ```bash
@@ -49,6 +55,19 @@ original state. Each step is printed.
 | gridPower > `turn_on_threshold_kw` for `hysteresis_count` consecutive readings | Turn ON |
 | gridPower < `turn_off_threshold_kw` | Turn OFF immediately |
 | Data is stale (> `stale_data_threshold_minutes`) | Skip, log warning |
+
+### Operating window
+
+With `control.active_from` and `control.active_until` set, FusionSolar is only polled
+inside that daily window (plant local time):
+
+- When the window ends, the plug is turned off once if it is on, and the service sleeps
+  until the next window start. The Meross connection stays open, and no status lines
+  are printed while sleeping.
+- If the service starts outside the window (e.g. after a reboot at 03:00), it switches
+  nothing and just sleeps until the window starts, so heating started by hand or via the
+  Meross app at night is left alone.
+- The hysteresis counter is reset at the start of each window.
 
 ## session_cache.json
 
@@ -80,3 +99,5 @@ If FusionSolar presents a CAPTCHA (logged as `CAPTCHA required`):
 | `control.hysteresis_count` | `2` | Consecutive readings above threshold before turning on |
 | `control.poll_interval_seconds` | `300` | Seconds between polls |
 | `control.stale_data_threshold_minutes` | `10` | Age limit for FusionSolar readings |
+| `control.active_from` | unset | Start of the daily operating window (`HH:MM`, time zone from `fusionsolar.timezone`) |
+| `control.active_until` | unset | End of the daily operating window (`HH:MM`); without both keys the service runs 24/7 |

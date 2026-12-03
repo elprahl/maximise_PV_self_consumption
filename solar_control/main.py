@@ -6,10 +6,13 @@ from datetime import datetime, date, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
+from active_window import ActiveWindow
 from config import load_config
 from controller import Controller, ControlConfig as _CtrlCfg
 from fusionsolar_client import FusionSolarClientWrapper, GridReading
 from meross_client import MerossClientWrapper
+
+logger = logging.getLogger("main")
 
 
 def setup_logging() -> None:
@@ -78,11 +81,110 @@ class UptimeTracker:
         return f"{h}h {m:02d}m"
 
 
+class PollService:
+    """One poll cycle per step(), gated by the optional daily operating window."""
+
+    def __init__(
+        self,
+        fs: FusionSolarClientWrapper,
+        meross: MerossClientWrapper,
+        controller: Controller,
+        uptime: UptimeTracker,
+        poll_interval_seconds: int,
+        window: Optional[ActiveWindow] = None,
+    ) -> None:
+        self._fs = fs
+        self._meross = meross
+        self._controller = controller
+        self._uptime = uptime
+        self._interval = timedelta(seconds=poll_interval_seconds)
+        self._window = window
+        # None until the first step, then whether the last step was inside the window
+        self._active: Optional[bool] = None
+        self.last_reading: Optional[GridReading] = None
+
+    @property
+    def quiet(self) -> bool:
+        return self._active is False
+
+    async def step(self, now: datetime) -> datetime:
+        """Run one cycle at `now` and return when the next one is due."""
+        if self._window is None or self._window.is_active(now):
+            if self._active is False:
+                logger.info("Operating window started — resuming FusionSolar polling")
+                self._controller.reset_hysteresis()
+                # The plug may have been switched by hand during the quiet period.
+                try:
+                    if await self._meross.get_state():
+                        self._uptime.mark_on()
+                    else:
+                        self._uptime.mark_off()
+                except Exception as e:
+                    logger.error("Cycle error: %s", e)
+            self._active = True
+            await self._poll(now)
+            next_at = now + self._interval
+            if self._window is not None:
+                next_at = min(next_at, self._window.next_end(now))
+            return next_at
+
+        wake_at = self._window.next_start(now)
+        wake_str = wake_at.strftime("%Y-%m-%d %H:%M")
+        if self._active is None:
+            # Started during the quiet period: leave the plug as it is.
+            logger.info("Started outside operating window — no switching, sleeping until %s", wake_str)
+        elif self._active:
+            logger.info("Operating window ended — quiet period until %s", wake_str)
+            try:
+                if await self._meross.get_state():
+                    await self._meross.turn_off()
+                    self._uptime.mark_off()
+                    logger.info("Boiler turned OFF for quiet period")
+            except Exception as e:
+                logger.error("Cycle error: %s", e)
+        self._active = False
+        return wake_at
+
+    async def _poll(self, now: datetime) -> None:
+        try:
+            state_before = await self._meross.get_state()
+            reading = self._fs.get_grid_reading()
+            self.last_reading = reading
+            await self._controller.process(reading)
+            state_after = await self._meross.get_state()
+
+            if state_after and not state_before:
+                self._uptime.mark_on()
+            elif not state_after and state_before:
+                self._uptime.mark_off()
+
+            age_min = (now - reading.timestamp).total_seconds() / 60
+            logger.info(
+                "grid=%+.2fkW (age=%.0fmin) | boiler=%s→%s | uptime=%s",
+                reading.power_kw, age_min,
+                "ON" if state_before else "OFF",
+                "ON" if state_after else "OFF",
+                self._uptime.format(),
+            )
+        except Exception as e:
+            if "captcha" in str(e).lower():
+                logger.error("CAPTCHA required — delete session_cache.json and restart")
+            else:
+                logger.error("Cycle error: %s", e)
+
+
 async def run() -> None:
     setup_logging()
-    logger = logging.getLogger("main")
 
     cfg = load_config()
+
+    window: Optional[ActiveWindow] = None
+    if cfg.control.active_from or cfg.control.active_until:
+        if not (cfg.control.active_from and cfg.control.active_until):
+            raise RuntimeError("control.active_from and control.active_until must be set together")
+        window = ActiveWindow(
+            cfg.control.active_from, cfg.control.active_until, cfg.fusionsolar.timezone
+        )
 
     fs = FusionSolarClientWrapper(
         username=cfg.fusionsolar.username,
@@ -113,52 +215,33 @@ async def run() -> None:
         uptime.mark_on()
     logger.info("Solar self-consumption controller started")
 
-    last_reading: Optional[GridReading] = None
+    service = PollService(
+        fs, meross, controller, uptime, cfg.control.poll_interval_seconds, window
+    )
+    if window is not None:
+        logger.info(
+            "Operating window %s–%s (%s)",
+            cfg.control.active_from, cfg.control.active_until, cfg.fusionsolar.timezone,
+        )
     next_poll_at: datetime = datetime.now(tz=timezone.utc)
 
     async def poll_task() -> None:
-        nonlocal last_reading, next_poll_at
+        nonlocal next_poll_at
         while True:
             wait = (next_poll_at - datetime.now(tz=timezone.utc)).total_seconds()
             if wait > 0:
                 await asyncio.sleep(wait)
-
-            try:
-                state_before = await meross.get_state()
-                reading = fs.get_grid_reading()
-                last_reading = reading
-                await controller.process(reading)
-                state_after = await meross.get_state()
-
-                if state_after and not state_before:
-                    uptime.mark_on()
-                elif not state_after and state_before:
-                    uptime.mark_off()
-
-                age_min = (datetime.now(tz=timezone.utc) - reading.timestamp).total_seconds() / 60
-                logger.info(
-                    "grid=%+.2fkW (age=%.0fmin) | boiler=%s→%s | uptime=%s",
-                    reading.power_kw, age_min,
-                    "ON" if state_before else "OFF",
-                    "ON" if state_after else "OFF",
-                    uptime.format(),
-                )
-            except Exception as e:
-                if "captcha" in str(e).lower():
-                    logger.error("CAPTCHA required — delete session_cache.json and restart")
-                else:
-                    logger.error("Cycle error: %s", e)
-
-            next_poll_at = datetime.now(tz=timezone.utc) + timedelta(
-                seconds=cfg.control.poll_interval_seconds
-            )
+            next_poll_at = await service.step(datetime.now(tz=timezone.utc))
 
     async def status_task() -> None:
         while True:
             await asyncio.sleep(60)
+            if service.quiet:
+                continue
             now = datetime.now(tz=timezone.utc)
             remaining = max(0, int((next_poll_at - now).total_seconds()))
             state = await meross.get_state()
+            last_reading = service.last_reading
             grid_str = f"{last_reading.power_kw:+.3f} kW" if last_reading else "n/a"
             print(
                 f"  --- {datetime.now().strftime('%H:%M')} | "

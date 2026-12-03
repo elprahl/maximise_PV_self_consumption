@@ -29,6 +29,9 @@ class ControlConfig:
     hysteresis_count: int
     poll_interval_seconds: int
     stale_data_threshold_minutes: int
+    # Optional daily operating window ("HH:MM", plant local time); both unset = 24/7
+    active_from: str | None = None
+    active_until: str | None = None
 
 
 @dataclass
