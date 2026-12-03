@@ -46,7 +46,7 @@ class FakeFusionSolar:
         self.power_kw = power_kw
         self.calls = 0
 
-    def get_grid_reading(self) -> GridReading:
+    async def get_grid_reading(self) -> GridReading:
         self.calls += 1
         return GridReading(power_kw=self.power_kw, timestamp=datetime.now(timezone.utc), is_stale=False)
 

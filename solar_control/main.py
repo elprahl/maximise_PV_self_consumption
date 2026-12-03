@@ -1,18 +1,29 @@
 import asyncio
 import logging
 import logging.handlers
+import os
 import sys
+import threading
+import time
 from datetime import datetime, date, timezone, timedelta
 from pathlib import Path
 from typing import Optional
+
+import requests
 
 from active_window import ActiveWindow
 from config import load_config
 from controller import Controller, ControlConfig as _CtrlCfg
 from fusionsolar_client import FusionSolarClientWrapper, GridReading
-from meross_client import MerossClientWrapper
+from meross_client import MerossClientWrapper, MerossTimeoutError
 
 logger = logging.getLogger("main")
+
+# Upper bound for one complete poll cycle (FusionSolar + Meross + control decision)
+CYCLE_TIMEOUT_SECONDS = 60
+# Exit (and let systemd restart us) after this long without a successful cycle
+WATCHDOG_TIMEOUT = timedelta(minutes=10)
+WATCHDOG_CHECK_SECONDS = 30
 
 
 def setup_logging() -> None:
@@ -92,6 +103,7 @@ class PollService:
         uptime: UptimeTracker,
         poll_interval_seconds: int,
         window: Optional[ActiveWindow] = None,
+        cycle_timeout_seconds: float = CYCLE_TIMEOUT_SECONDS,
     ) -> None:
         self._fs = fs
         self._meross = meross
@@ -102,6 +114,13 @@ class PollService:
         # None until the first step, then whether the last step was inside the window
         self._active: Optional[bool] = None
         self.last_reading: Optional[GridReading] = None
+        self._cycle_timeout = cycle_timeout_seconds
+        # Watchdog reference: last successful cycle, or the start of the current active period
+        self._watch_since: Optional[datetime] = None
+        self.last_success: Optional[datetime] = None
+        # What the current/last cycle was doing, for timeout and watchdog logs
+        self._stage = "idle"
+        self.last_failed_call: Optional[str] = None
 
     @property
     def quiet(self) -> bool:
@@ -110,6 +129,8 @@ class PollService:
     async def step(self, now: datetime) -> datetime:
         """Run one cycle at `now` and return when the next one is due."""
         if self._window is None or self._window.is_active(now):
+            if self._active is not True:
+                self._watch_since = now
             if self._active is False:
                 logger.info("Operating window started — resuming FusionSolar polling")
                 self._controller.reset_hysteresis()
@@ -145,32 +166,94 @@ class PollService:
         self._active = False
         return wake_at
 
+    def watchdog_expired(self, now: datetime) -> bool:
+        """True if the service is in its active period and no cycle succeeded for too long."""
+        if self._active is not True or self._watch_since is None:
+            return False  # not started yet, or quiet period
+        return now - self._watch_since > WATCHDOG_TIMEOUT
+
+    def _current_call(self) -> str:
+        if self._stage == "FusionSolar":
+            return f"FusionSolar {self._fs.current_call or '?'}"
+        return self._stage
+
     async def _poll(self, now: datetime) -> None:
         try:
-            state_before = await self._meross.get_state()
-            reading = self._fs.get_grid_reading()
-            self.last_reading = reading
-            await self._controller.process(reading)
-            state_after = await self._meross.get_state()
-
-            if state_after and not state_before:
-                self._uptime.mark_on()
-            elif not state_after and state_before:
-                self._uptime.mark_off()
-
-            age_min = (now - reading.timestamp).total_seconds() / 60
-            logger.info(
-                "grid=%+.2fkW (age=%.0fmin) | boiler=%s→%s | uptime=%s",
-                reading.power_kw, age_min,
-                "ON" if state_before else "OFF",
-                "ON" if state_after else "OFF",
-                self._uptime.format(),
-            )
+            await asyncio.wait_for(self._cycle(now), self._cycle_timeout)
+        except asyncio.TimeoutError:
+            call = self._current_call()
+            self.last_failed_call = call
+            logger.warning("Poll cycle timed out after %ss in %s — aborted", self._cycle_timeout, call)
+            if call.startswith("FusionSolar"):
+                self._fs.reset_session()
+            return
+        except (MerossTimeoutError, requests.Timeout) as e:
+            self.last_failed_call = self._current_call()
+            logger.warning("Poll cycle aborted in %s: %s", self.last_failed_call, e)
+            return
         except Exception as e:
+            self.last_failed_call = self._current_call()
             if "captcha" in str(e).lower():
                 logger.error("CAPTCHA required — delete session_cache.json and restart")
             else:
-                logger.error("Cycle error: %s", e)
+                logger.error("Cycle error in %s: %s", self.last_failed_call, e)
+            return
+        self.last_success = now
+        self._watch_since = now
+
+    async def _cycle(self, now: datetime) -> None:
+        self._stage = "Meross get_state"
+        state_before = await self._meross.get_state()
+        self._stage = "FusionSolar"
+        reading = await self._fs.get_grid_reading()
+        self.last_reading = reading
+        self._stage = "controller.process (Meross)"
+        await self._controller.process(reading)
+        self._stage = "Meross get_state"
+        state_after = await self._meross.get_state()
+        self._stage = "idle"
+
+        if state_after and not state_before:
+            self._uptime.mark_on()
+        elif not state_after and state_before:
+            self._uptime.mark_off()
+
+        age_min = (now - reading.timestamp).total_seconds() / 60
+        logger.info(
+            "grid=%+.2fkW (age=%.0fmin) | boiler=%s→%s | uptime=%s",
+            reading.power_kw, age_min,
+            "ON" if state_before else "OFF",
+            "ON" if state_after else "OFF",
+            self._uptime.format(),
+        )
+
+
+def _hard_exit(code: int) -> None:
+    # os._exit: a normal exit would wait for worker threads stuck in network calls.
+    logging.shutdown()
+    os._exit(code)
+
+
+def watchdog_check(service: PollService, now: datetime, exit_fn=_hard_exit) -> None:
+    if not service.watchdog_expired(now):
+        return
+    last = service.last_success.isoformat(timespec="seconds") if service.last_success else "never"
+    logger.error(
+        "Watchdog: no successful poll cycle for more than %d min (last success: %s, last failed call: %s) — exiting with code 1",
+        WATCHDOG_TIMEOUT.total_seconds() // 60, last, service.last_failed_call or "n/a",
+    )
+    exit_fn(1)
+
+
+def start_watchdog(service: PollService) -> None:
+    """Check from a separate thread, so it fires even if the event loop itself is blocked."""
+
+    def loop() -> None:
+        while True:
+            time.sleep(WATCHDOG_CHECK_SECONDS)
+            watchdog_check(service, datetime.now(tz=timezone.utc))
+
+    threading.Thread(target=loop, name="watchdog", daemon=True).start()
 
 
 async def run() -> None:
@@ -224,6 +307,7 @@ async def run() -> None:
             cfg.control.active_from, cfg.control.active_until, cfg.fusionsolar.timezone,
         )
     next_poll_at: datetime = datetime.now(tz=timezone.utc)
+    start_watchdog(service)
 
     async def poll_task() -> None:
         nonlocal next_poll_at
@@ -240,7 +324,11 @@ async def run() -> None:
                 continue
             now = datetime.now(tz=timezone.utc)
             remaining = max(0, int((next_poll_at - now).total_seconds()))
-            state = await meross.get_state()
+            try:
+                state = await meross.get_state()
+            except Exception as e:
+                logger.warning("Status line: Meross get_state failed: %s", e)
+                continue
             last_reading = service.last_reading
             grid_str = f"{last_reading.power_kw:+.3f} kW" if last_reading else "n/a"
             print(

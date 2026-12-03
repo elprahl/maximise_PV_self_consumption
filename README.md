@@ -39,6 +39,12 @@ from cache or required a fresh login.
 python solar_control/tests/test_active_window.py
 ```
 
+**Unit tests for timeouts and the watchdog** (no API calls):
+
+```bash
+python solar_control/tests/test_resilience.py
+```
+
 **Test Meross toggle:**
 
 ```bash
@@ -68,6 +74,18 @@ inside that daily window (plant local time):
   nothing and just sleeps until the window starts, so heating started by hand or via the
   Meross app at night is left alone.
 - The hysteresis counter is reset at the start of each window.
+
+## Network failures and watchdog
+
+- Every FusionSolar call runs in a worker thread with an HTTP timeout of 10 s (connect)
+  and 30 s (read); a whole poll cycle is limited to 60 s. Meross calls (`get_state`,
+  `turn_on`, `turn_off`) are limited to 30 s each. A timed-out cycle is logged as a
+  WARNING naming the call that hung, and the next cycle runs normally.
+- After a timeout or network error the in-memory FusionSolar session is discarded and the
+  next cycle builds a fresh one (`session_cache.json` is kept).
+- Watchdog: if no poll cycle has succeeded for more than 10 minutes inside the operating
+  window, the service logs an ERROR and exits with code 1. It never fires during the quiet
+  period. Run the service under systemd with `Restart=always` so it is restarted.
 
 ## session_cache.json
 

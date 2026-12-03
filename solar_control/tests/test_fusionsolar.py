@@ -3,6 +3,7 @@
 
 Usage: python tests/test_fusionsolar.py
 """
+import asyncio
 import logging
 import sys
 import traceback
@@ -41,7 +42,7 @@ def main() -> int:
     )
 
     try:
-        reading = client.get_grid_reading()
+        reading = asyncio.run(client.get_grid_reading())
     except Exception as e:
         msg = str(e)
         if "captcha" in msg.lower():
